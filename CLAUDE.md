@@ -12,8 +12,10 @@
 | Google ドライブ（領収書の保存先）・スプレッドシート・Google カレンダー・Apps Script | **キッズピース（KidsPeace）公式の Google アカウント** |
 | Claude（Claude Console・API キーの課金）・GitHub など、その他のサービス | **たまゆら（個人）の Google アカウント／メール** |
 
-- 領収書は基本的に **キッズピースの Google ドライブ** に保存していく方針。
-  - 保存先フォルダ：「きっずふぁむ　領収書」（ID は `gas/Code.gs` の `DEFAULT_ROOT_FOLDER_ID`）
+- 領収書は基本的に **キッズピースの Google ドライブ** に保存していく方針。保存先は2か所：
+  1. 「きっずふぁむ　領収書」… **すべての領収書**（ID は `gas/Code.gs` の `DEFAULT_ROOT_FOLDER_ID`）＋ `XXXX年度_経費一覧`
+  2. 「きっずふぁむ ＞ 施設利用料　領収書」… **レッスン室の領収書だけ** を同時にコピー（`DEFAULT_FACILITY_FOLDER_ID`）＋ `XXXX年度_施設利用料一覧`
+  - どちらも `2026年度 / 4月 … 3月` のフォルダ分け。過去分のコピーは関数 `copyPastToFacilityFolder`（何度実行しても二重にならない）
 - GitHub アカウント：**tamayurazoku**（このリポジトリ `tamayurazoku/kidsfam-receipt` の持ち主）
 - ブラウザで複数アカウントにログインしていると、Apps Script の URL が `/u/2/` などになり開けないことがある。
   Google 関連の作業は **キッズピースのアカウント** で行っているか必ず確認してもらう（Chrome のプロフィール分けを推奨済み）。

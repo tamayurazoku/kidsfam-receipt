@@ -1,7 +1,7 @@
 /* きっずふぁむ 領収書アプリ（画面側） */
 (function () {
   'use strict';
-  const APP_VERSION = '1.2.3';
+  const APP_VERSION = '1.3.0';
   const { DB, api, processQueue, aiToRecord } = window.KF;
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
@@ -479,6 +479,8 @@
       $('#settingsInfo').innerHTML = '<span class="ok">' + Icon('check') + '接続できました</span><br>今年度：' + r.fiscalYear + '年度<br>' +
         '<a href="' + esc(r.spreadsheetUrl) + '" target="_blank" rel="noopener">' + Icon('sheet') + '経費一覧スプレッドシートを開く</a><br>' +
         '<a href="' + esc(r.folderUrl) + '" target="_blank" rel="noopener">' + Icon('folder') + '領収書フォルダを開く</a><br>' +
+        (r.facilitySpreadsheetUrl ? '<a href="' + esc(r.facilitySpreadsheetUrl) + '" target="_blank" rel="noopener">' + Icon('sheet') + '施設利用料一覧を開く</a><br>' +
+          '<a href="' + esc(r.facilityFolderUrl) + '" target="_blank" rel="noopener">' + Icon('folder') + '施設利用料フォルダを開く</a><br>' : '') +
         (r.hasApiKey ? Icon('sparkle') + 'AI読み取り：設定済み' : '<span class="ng">' + Icon('alert') + 'Claude APIキーが未設定です（GASのスクリプトプロパティ）</span>');
     } catch (err) {
       $('#settingsInfo').innerHTML = '<span class="ng">' + Icon('x') + esc(err.message) + '</span>';

@@ -5,11 +5,13 @@
  *   CLAUDE_API_KEY  : Claude API キー（必須）
  *   APP_TOKEN       : アプリとの合言葉（setup() を実行すると自動で作成されます）
  *   ROOT_FOLDER_ID  : 保存先フォルダID（未設定なら DEFAULT_ROOT_FOLDER_ID）
+ *   FACILITY_FOLDER_ID : 施設利用料（レッスン室）の2か所目の保存先（未設定なら DEFAULT_FACILITY_FOLDER_ID）
  *   CALENDAR_ID     : 照合に使うカレンダーID（未設定ならメインのカレンダー）
  *   CLAUDE_MODEL    : AIのモデル（未設定なら DEFAULT_CLAUDE_MODEL）
  */
 
-const DEFAULT_ROOT_FOLDER_ID = '1Xn5dU9KPJWiRGyxQIpYZ31782x6Rd0vw'; // 「きっずふぁむ　領収書」
+const DEFAULT_ROOT_FOLDER_ID = '1Xn5dU9KPJWiRGyxQIpYZ31782x6Rd0vw'; // 「きっずふぁむ　領収書」（すべての領収書）
+const DEFAULT_FACILITY_FOLDER_ID = '1MSUVtTHhgqSOksjuoxc1eB7JXDl-5KQQ'; // 「きっずふぁむ ＞ 施設利用料　領収書」（レッスン室だけ・2か所目の保存先）
 // AIのモデル（スクリプトプロパティ CLAUDE_MODEL で変更可。読み取り精度を最優先したい場合は claude-opus-5-5）
 const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5-5';
 const CATEGORIES = ['レッスン室', '交通費', '駐車場代', '備品代', 'その他'];
@@ -65,6 +67,16 @@ const COL = { no: 1, date: 2, category: 3, payee: 4, detail: 5, amount: 6, tax: 
 const DATA_START = 5;
 const SUMMARY_SHEET = '年間集計';
 
+/**
+ * 保存先（帳簿）の設定
+ *  main     : すべての領収書 →「きっずふぁむ　領収書 / 2026年度 / 10月」＋「2026年度_経費一覧」
+ *  facility : レッスン室の領収書だけ →「施設利用料　領収書 / 2026年度 / 10月」＋「2026年度_施設利用料一覧」
+ */
+const BOOKS = {
+  main: { id: 'main', rootProp: 'ROOT_FOLDER_ID', rootDefault: DEFAULT_ROOT_FOLDER_ID, propPrefix: 'YEAR_', ssSuffix: '_経費一覧', label: '経費', categories: CATEGORIES },
+  facility: { id: 'facility', rootProp: 'FACILITY_FOLDER_ID', rootDefault: DEFAULT_FACILITY_FOLDER_ID, propPrefix: 'FYEAR_', ssSuffix: '_施設利用料一覧', label: '施設利用料', categories: ['レッスン室'] },
+};
+
 /* ============================== Web API ============================== */
 
 function doGet() {
@@ -116,6 +128,9 @@ function setup() {
   console.log('合言葉（APP_TOKEN）: ' + props.getProperty('APP_TOKEN'));
   console.log(fy + '年度スプレッドシート: ' + ctx.ss.getUrl());
   console.log(fy + '年度フォルダ: ' + ctx.folder.getUrl());
+  const fctx = yearContext_(fy, 'facility');
+  console.log(fy + '年度 施設利用料スプレッドシート: ' + fctx.ss.getUrl());
+  console.log(fy + '年度 施設利用料フォルダ: ' + fctx.folder.getUrl());
 }
 
 /** 毎月1日の朝に autoCreateYear を自動実行する設定（setup で登録） */
@@ -128,23 +143,28 @@ function installYearTrigger_() {
 function autoCreateYear() {
   const t = today_();
   const fy = fiscalYearOf_(t);
-  yearContext_(fy);
-  if (parseDate_(t).m === 3) yearContext_(fy + 1);
+  Object.keys(BOOKS).forEach(function (b) {
+    yearContext_(fy, b);
+    if (parseDate_(t).m === 3) yearContext_(fy + 1, b);
+  });
 }
 
 /** 来年度分を前もって作りたいときに実行（通常は保存時・毎月1日に自動作成されます） */
 function setupNextYear() {
   const fy = fiscalYearOf_(today_()) + 1;
-  console.log(yearContext_(fy).ss.getUrl());
+  Object.keys(BOOKS).forEach(function (b) { console.log(yearContext_(fy, b).ss.getUrl()); });
 }
 
 function info_() {
   const fy = fiscalYearOf_(today_());
   const ctx = yearContext_(fy);
+  const fctx = yearContext_(fy, 'facility');
   return {
     fiscalYear: fy,
     spreadsheetUrl: ctx.ss.getUrl(),
     folderUrl: ctx.folder.getUrl(),
+    facilitySpreadsheetUrl: fctx.ss.getUrl(),
+    facilityFolderUrl: fctx.folder.getUrl(),
     hasApiKey: !!prop_('CLAUDE_API_KEY'),
     facilities: allFacilityNames_(),
   };
@@ -174,8 +194,9 @@ function slashDate_(dateStr) { const p = parseDate_(dateStr); return p.y + '/' +
 
 /* ============================== フォルダ・スプレッドシート ============================== */
 
-function rootFolder_() {
-  return DriveApp.getFolderById(prop_('ROOT_FOLDER_ID') || DEFAULT_ROOT_FOLDER_ID);
+function rootFolder_(book) {
+  book = book || BOOKS.main;
+  return DriveApp.getFolderById(prop_(book.rootProp) || book.rootDefault);
 }
 
 function findOrCreateFolder_(parent, name) {
@@ -184,10 +205,12 @@ function findOrCreateFolder_(parent, name) {
 }
 
 const yearCache_ = {};
-function yearContext_(fy) {
-  if (yearCache_[fy]) return yearCache_[fy];
+function yearContext_(fy, bookId) {
+  const book = BOOKS[bookId || 'main'];
+  const ck = book.id + fy;
+  if (yearCache_[ck]) return yearCache_[ck];
   const props = PropertiesService.getScriptProperties();
-  const key = 'YEAR_' + fy;
+  const key = book.propPrefix + fy;
   let folder, ss;
   const cached = props.getProperty(key);
   if (cached) {
@@ -198,9 +221,9 @@ function yearContext_(fy) {
     } catch (e) { folder = null; ss = null; }
   }
   if (!folder || !ss) {
-    folder = findOrCreateFolder_(rootFolder_(), fy + '年度');
+    folder = findOrCreateFolder_(rootFolder_(book), fy + '年度');
     MONTH_ORDER.forEach(function (m) { findOrCreateFolder_(folder, monthFolderName_(m)); });
-    const name = fy + '年度_経費一覧';
+    const name = fy + '年度' + book.ssSuffix;
     const files = folder.getFilesByName(name);
     let file = null;
     while (files.hasNext()) { const f = files.next(); if (f.getMimeType() === MimeType.GOOGLE_SHEETS) { file = f; break; } }
@@ -212,12 +235,15 @@ function yearContext_(fy) {
     }
     props.setProperty(key, JSON.stringify({ folderId: folder.getId(), ssId: ss.getId() }));
   }
-  ensureStructure_(ss, fy);
-  yearCache_[fy] = { fy: fy, folder: folder, ss: ss };
-  return yearCache_[fy];
+  ensureStructure_(ss, fy, book);
+  yearCache_[ck] = { fy: fy, folder: folder, ss: ss, book: book };
+  return yearCache_[ck];
 }
 
-function ensureStructure_(ss, fy) {
+function ensureStructure_(ss, fy, book) {
+  book = book || BOOKS.main;
+  const cats = book.categories;
+  const colL = function (i) { return String.fromCharCode(66 + i); }; // 0→B
   if (ss.getSheetByName(SUMMARY_SHEET)) return;
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -229,7 +255,7 @@ function ensureStructure_(ss, fy) {
     MONTH_ORDER.forEach(function (m, i) {
       const sh = ss.insertSheet(monthSheetName_(m), i);
       const calYear = m >= 4 ? fy : fy + 1;
-      sh.getRange('A1').setValue(fy + '年度　' + calYear + '年' + m + '月　経費一覧（きっずふぁむ）').setFontSize(14).setFontWeight('bold');
+      sh.getRange('A1').setValue(fy + '年度　' + calYear + '年' + m + '月　' + book.label + '一覧（きっずふぁむ）').setFontSize(14).setFontWeight('bold');
       sh.getRange('A2:B2').setValues([['月合計', '=SUM(F' + DATA_START + ':F)']]);
       sh.getRange('A2:B2').setFontWeight('bold');
       sh.getRange('B2').setNumberFormat('#,##0"円"');
@@ -245,24 +271,23 @@ function ensureStructure_(ss, fy) {
     });
 
     const sum = ss.insertSheet(SUMMARY_SHEET, 0);
-    sum.getRange('A1').setValue(fy + '年度（' + fy + '年4月〜' + (fy + 1) + '年3月）　経費 年間集計（きっずふぁむ）').setFontSize(14).setFontWeight('bold');
-    const head = ['月'].concat(CATEGORIES, ['合計', '件数']);
+    sum.getRange('A1').setValue(fy + '年度（' + fy + '年4月〜' + (fy + 1) + '年3月）　' + book.label + ' 年間集計（きっずふぁむ）').setFontSize(14).setFontWeight('bold');
+    const head = ['月'].concat(cats, ['合計', '件数']);
     sum.getRange(3, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#fde7ef');
     const rows = MONTH_ORDER.map(function (m, i) {
       const sn = "'" + monthSheetName_(m) + "'!";
       const r = 4 + i;
       const cells = [m + '月'];
-      CATEGORIES.forEach(function (_, ci) {
-        const colL = String.fromCharCode(66 + ci); // B..F
-        cells.push('=SUMIF(' + sn + '$C$' + DATA_START + ':$C,' + colL + '$3,' + sn + '$F$' + DATA_START + ':$F)');
+      cats.forEach(function (_, ci) {
+        cells.push('=SUMIF(' + sn + '$C$' + DATA_START + ':$C,' + colL(ci) + '$3,' + sn + '$F$' + DATA_START + ':$F)');
       });
-      cells.push('=SUM(B' + r + ':F' + r + ')');
+      cells.push('=SUM(B' + r + ':' + colL(cats.length - 1) + r + ')');
       cells.push('=COUNTA(' + sn + '$B$' + DATA_START + ':$B)');
       return cells;
     });
     sum.getRange(4, 1, 12, head.length).setValues(rows);
     const totalRow = ['年度合計'];
-    for (let c = 0; c < head.length - 1; c++) { const L = String.fromCharCode(66 + c); totalRow.push('=SUM(' + L + '4:' + L + '15)'); }
+    for (let c = 0; c < head.length - 1; c++) { const L = colL(c); totalRow.push('=SUM(' + L + '4:' + L + '15)'); }
     sum.getRange(16, 1, 1, head.length).setValues([totalRow]).setFontWeight('bold').setBackground('#fff4c2');
     sum.getRange(4, 2, 13, head.length - 2).setNumberFormat('#,##0"円"');
 
@@ -321,6 +346,7 @@ function save_(req) {
   const p = parseDate_(rec.date);
   const fy = fiscalYearOf_(rec.date);
   const ctx = yearContext_(fy); // ロックの前に年度フォルダ・シートを用意しておく
+  const fctx = BOOKS.facility.categories.indexOf(rec.category) >= 0 ? yearContext_(fy, 'facility') : null;
 
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -344,19 +370,90 @@ function save_(req) {
     file.setDescription([rec.date, rec.category, rec.payee, rec.detail, rec.amount + '円', rec.number].join(' / '));
 
     const sh = ctx.ss.getSheetByName(monthSheetName_(p.m));
-    const row = Math.max(sh.getLastRow(), DATA_START - 1) + 1;
-    const values = [[
-      '', new Date(p.y, p.m - 1, p.d), rec.category, rec.payee, rec.detail, rec.amount, rec.tax || '',
-      rec.addressee, rec.number, '=HYPERLINK("' + file.getUrl() + '","写真")', rec.note, new Date(), file.getId(), clientId,
-    ]];
-    sh.getRange(row, 1, 1, HEADER.length).setValues(values);
+    appendRecordRow_(sh, rec, file, clientId, new Date());
     sortAndNumber_(sh);
     if (rec.category === 'レッスン室') { addLearnedFacility_(rec.payee); ensureFacilityRow_(ctx.ss, rec.payee); }
+    // 2か所目（施設利用料フォルダ）にも保存。失敗しても1か所目の保存は成功扱いにする
+    if (fctx) {
+      try { mirrorToFacility_(fctx, rec, file, clientId || ('file:' + file.getId()), new Date(), true); }
+      catch (e) { console.error('施設利用料フォルダへの保存に失敗: ' + (e && e.stack || e)); }
+    }
     SpreadsheetApp.flush();
     return { ok: true, saved: true, fileName: fileName, fileUrl: file.getUrl(), spreadsheetUrl: ctx.ss.getUrl(), sheet: sh.getName() };
   } finally {
     lock.releaseLock();
   }
+}
+
+/** 月のシートに1行追加する */
+function appendRecordRow_(sh, rec, file, id, created) {
+  const p = parseDate_(rec.date);
+  const row = Math.max(sh.getLastRow(), DATA_START - 1) + 1;
+  sh.getRange(row, 1, 1, HEADER.length).setValues([[
+    '', new Date(p.y, p.m - 1, p.d), rec.category, rec.payee, rec.detail, rec.amount, rec.tax || '',
+    rec.addressee, rec.number, '=HYPERLINK("' + file.getUrl() + '","写真")', rec.note, created || new Date(), file.getId(), id || '',
+  ]]);
+}
+
+/**
+ * 施設利用料フォルダ（2か所目）へ写真をコピーし、施設利用料一覧に1行追加する
+ * id が同じ行がすでにあれば何もしない（二重コピー防止）
+ */
+function mirrorToFacility_(fctx, rec, file, id, created, sortNow) {
+  const p = parseDate_(rec.date);
+  const sh = fctx.ss.getSheetByName(monthSheetName_(p.m));
+  if (id && sh.getLastRow() >= DATA_START) {
+    const ids = sh.getRange(DATA_START, COL.clientId, sh.getLastRow() - DATA_START + 1, 1).getValues();
+    if (ids.some(function (r) { return r[0] === id; })) return false;
+  }
+  const folder = findOrCreateFolder_(fctx.folder, monthFolderName_(p.m));
+  const copy = file.makeCopy(file.getName(), folder);
+  copy.setDescription(file.getDescription() || '');
+  appendRecordRow_(sh, rec, copy, id, created);
+  if (sortNow) { sortAndNumber_(sh); ensureFacilityRow_(fctx.ss, rec.payee); }
+  return true;
+}
+
+/**
+ * 【一度だけ実行】これまでに保存したレッスン室の領収書を、施設利用料フォルダにもコピーする
+ * （何度実行しても、コピー済みのものは二重にコピーされません）
+ */
+function copyPastToFacilityFolder() {
+  const fy = fiscalYearOf_(today_());
+  let copied = 0, skipped = 0, failed = 0;
+  [fy - 1, fy].forEach(function (y) {
+    const key = BOOKS.main.propPrefix + y;
+    if (y !== fy && !prop_(key)) return; // 前年度のデータがなければ飛ばす
+    const ctx = yearContext_(y);
+    const fctx = yearContext_(y, 'facility');
+    MONTH_ORDER.forEach(function (m) {
+      const sh = ctx.ss.getSheetByName(monthSheetName_(m));
+      if (!sh || sh.getLastRow() < DATA_START) return;
+      const n = sh.getLastRow() - DATA_START + 1;
+      const rng = sh.getRange(DATA_START, 1, n, HEADER.length);
+      const vals = rng.getValues(), disp = rng.getDisplayValues();
+      let added = false;
+      for (let i = 0; i < n; i++) {
+        const v = vals[i];
+        if (BOOKS.facility.categories.indexOf(v[COL.category - 1]) < 0 || !v[COL.fileId - 1]) continue;
+        const rec = {
+          date: disp[i][COL.date - 1].replace(/\//g, '-'), category: v[COL.category - 1], payee: String(v[COL.payee - 1]),
+          detail: v[COL.detail - 1], amount: v[COL.amount - 1], tax: v[COL.tax - 1], addressee: v[COL.addressee - 1],
+          number: String(v[COL.number - 1] || ''), note: v[COL.note - 1],
+        };
+        const id = v[COL.clientId - 1] || ('file:' + v[COL.fileId - 1]);
+        try {
+          const file = DriveApp.getFileById(v[COL.fileId - 1]);
+          const created = v[COL.created - 1] instanceof Date ? v[COL.created - 1] : new Date();
+          if (mirrorToFacility_(fctx, rec, file, id, created, false)) { copied++; added = true; } else skipped++;
+        } catch (e) { failed++; console.warn('コピーできませんでした: ' + rec.date + ' ' + rec.payee + ' / ' + e); }
+      }
+      if (added) sortAndNumber_(fctx.ss.getSheetByName(monthSheetName_(m)));
+    });
+    rebuildFacilityRows_(fctx.ss, y, 'facility');
+  });
+  SpreadsheetApp.flush();
+  console.log('施設利用料フォルダへコピー: ' + copied + ' 件 / コピー済みで飛ばした: ' + skipped + ' 件' + (failed ? ' / 失敗: ' + failed + ' 件' : ''));
 }
 
 function safeName_(s) {
@@ -390,8 +487,8 @@ function readRows_(sh) {
   }).filter(function (x) { return x.date; });
 }
 
-function allRows_(fy) {
-  const ctx = yearContext_(fy);
+function allRows_(fy, bookId) {
+  const ctx = yearContext_(fy, bookId);
   let rows = [];
   MONTH_ORDER.forEach(function (m) {
     const sh = ctx.ss.getSheetByName(monthSheetName_(m));
@@ -447,13 +544,13 @@ function fixFacilityNames() {
 }
 
 /** 年間集計の「レッスン室 施設別」を作り直す（よく使う施設＋データにある他の施設） */
-function rebuildFacilityRows_(ss, fy) {
+function rebuildFacilityRows_(ss, fy, bookId) {
   const sum = ss.getSheetByName(SUMMARY_SHEET);
   if (!sum) return;
   const last = sum.getLastRow();
   if (last >= 20) sum.getRange(20, 1, last - 19, 14).clearContent();
   allFacilityNames_().forEach(function (n) { ensureFacilityRow_(ss, n); });
-  allRows_(fy).forEach(function (r) { if (r.category === 'レッスン室') ensureFacilityRow_(ss, r.payee); });
+  allRows_(fy, bookId).forEach(function (r) { if (r.category === 'レッスン室') ensureFacilityRow_(ss, r.payee); });
 }
 
 /** 年間集計の「レッスン室 施設別」に、まだない施設の行を自動で追加する */
