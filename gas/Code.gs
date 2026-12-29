@@ -188,7 +188,42 @@ function fiscalYearOf_(dateStr) {
 }
 
 function pad2_(n) { return ('0' + n).slice(-2); }
-function monthFolderName_(m) { return m + '月'; }
+/** 月フォルダの名前：「2026年4月」「2027年1月」のように年も入れる（fy は年度） */
+function monthFolderName_(fy, m) { return (m >= 4 ? fy : fy + 1) + '年' + m + '月'; }
+
+/**
+ * 年度フォルダの中の月フォルダを取得（なければ作る）
+ * 以前の名前（「4月」だけ）のフォルダがあれば、新しい名前に付け替えて使う（中の写真はそのまま）
+ */
+function monthFolder_(yearFolder, fy, m) {
+  const name = monthFolderName_(fy, m);
+  const it = yearFolder.getFoldersByName(name);
+  if (it.hasNext()) return it.next();
+  const old = yearFolder.getFoldersByName(m + '月');
+  if (old.hasNext()) { const f = old.next(); f.setName(name); return f; }
+  return yearFolder.createFolder(name);
+}
+
+/** 【一度だけ実行】今ある月フォルダの名前を「2026年4月」形式に変える（2か所の保存先とも） */
+function renameMonthFolders() {
+  const props = PropertiesService.getScriptProperties().getProperties();
+  let n = 0;
+  Object.keys(BOOKS).forEach(function (b) {
+    const book = BOOKS[b];
+    Object.keys(props).forEach(function (k) {
+      const m = k.match(new RegExp('^' + book.propPrefix + '(\\d{4})$'));
+      if (!m) return;
+      const fy = +m[1];
+      const ctx = yearContext_(fy, b);
+      MONTH_ORDER.forEach(function (mo) {
+        const before = ctx.folder.getFoldersByName(mo + '月').hasNext();
+        monthFolder_(ctx.folder, fy, mo);
+        if (before) n++;
+      });
+    });
+  });
+  console.log('月フォルダの名前を変えました: ' + n + ' 個');
+}
 function monthSheetName_(m) { return pad2_(m) + '月'; }
 function slashDate_(dateStr) { const p = parseDate_(dateStr); return p.y + '/' + pad2_(p.m) + '/' + pad2_(p.d); }
 
@@ -222,7 +257,7 @@ function yearContext_(fy, bookId) {
   }
   if (!folder || !ss) {
     folder = findOrCreateFolder_(rootFolder_(book), fy + '年度');
-    MONTH_ORDER.forEach(function (m) { findOrCreateFolder_(folder, monthFolderName_(m)); });
+    MONTH_ORDER.forEach(function (m) { monthFolder_(folder, fy, m); });
     const name = fy + '年度' + book.ssSuffix;
     const files = folder.getFilesByName(name);
     let file = null;
@@ -361,7 +396,7 @@ function save_(req) {
       if (dups.length) return { ok: true, duplicate: true, duplicates: dups };
     }
 
-    const monthFolder = findOrCreateFolder_(ctx.folder, monthFolderName_(p.m));
+    const monthFolder = monthFolder_(ctx.folder, fy, p.m);
     const baseName = [rec.date, rec.category, safeName_(rec.payee), rec.amount + '円'].join('_');
     let fileName = baseName + '.jpg';
     for (let i = 2; monthFolder.getFilesByName(fileName).hasNext(); i++) fileName = baseName + '_' + i + '.jpg';
@@ -406,7 +441,7 @@ function mirrorToFacility_(fctx, rec, file, id, created, sortNow) {
     const ids = sh.getRange(DATA_START, COL.clientId, sh.getLastRow() - DATA_START + 1, 1).getValues();
     if (ids.some(function (r) { return r[0] === id; })) return false;
   }
-  const folder = findOrCreateFolder_(fctx.folder, monthFolderName_(p.m));
+  const folder = monthFolder_(fctx.folder, fctx.fy, p.m);
   const copy = file.makeCopy(file.getName(), folder);
   copy.setDescription(file.getDescription() || '');
   appendRecordRow_(sh, rec, copy, id, created);
